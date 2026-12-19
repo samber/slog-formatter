@@ -47,58 +47,59 @@ func (h *FlattenFormatterMiddleware) Enabled(ctx context.Context, level slog.Lev
 
 // Implements slog.Handler
 func (h *FlattenFormatterMiddleware) Handle(ctx context.Context, record slog.Record) error {
-	// newRecord := slog.NewRecord(record.Time, record.Level, record.Message, record.PC)
-
-	// record.Attrs(func(attr slog.Attr) bool {
-	// 	if !h.option.IgnorePath {
-	// 		newRecord.AddAttrs(
-	// 			PrefixAttrKeys(
-	// 				lo.Ternary(h.option.Prefix == "" || h.option.IgnorePath, "", h.option.Prefix+h.option.Separator),
-	// 				FlattenAttrsWithPrefix(h.option.Separator, h.option.Prefix, []slog.Attr{attr}),
-	// 			)...,
-	// 		)
-	// 	} else {
-	// 		newRecord.AddAttrs(FlattenAttrs([]slog.Attr{attr})...)
-	// 	}
-	// 	return true
-	// })
-
-	// return h.next.Handle(ctx, newRecord)
-	return h.next.Handle(ctx, record)
+	out := slog.NewRecord(record.Time, record.Level, record.Message, record.PC)
+	record.Attrs(func(attr slog.Attr) bool {
+		h.option.flatten(attr, func(a slog.Attr) { out.AddAttrs(a) })
+		return true
+	})
+	return h.next.Handle(ctx, out)
 }
 
 // Implements slog.Handler
 func (h *FlattenFormatterMiddleware) WithAttrs(attrs []slog.Attr) slog.Handler {
-	if !h.option.IgnorePath {
-		attrs = PrefixAttrKeys(
-			lo.Ternary(h.option.Prefix == "" || h.option.IgnorePath, "", h.option.Prefix+h.option.Separator),
-			FlattenAttrsWithPrefix(h.option.Separator, h.option.Prefix, attrs),
-		)
-	} else {
-		attrs = FlattenAttrs(attrs)
+	flat := make([]slog.Attr, 0, len(attrs))
+	for _, attr := range attrs {
+		h.option.flatten(attr, func(a slog.Attr) { flat = append(flat, a) })
 	}
-
 	return &FlattenFormatterMiddleware{
-		next:   h.next.WithAttrs(attrs),
+		next:   h.next.WithAttrs(flat),
 		option: h.option,
 	}
 }
 
 // Implements slog.Handler
 func (h *FlattenFormatterMiddleware) WithGroup(name string) slog.Handler {
-	prefix := h.option.Prefix + h.option.Separator
-	if h.option.IgnorePath || h.option.Prefix == "" {
-		prefix = ""
+	if name == "" {
+		return h
 	}
+	group := *h
+	group.option.Prefix = h.option.key(name)
+	return &group
+}
 
-	return &FlattenFormatterMiddleware{
-		next: h.next,
-		option: FlattenFormatterMiddlewareOptions{
-			IgnorePath: h.option.IgnorePath,
-			Separator:  h.option.Separator,
-			Prefix:     prefix + name,
-		},
+func (o FlattenFormatterMiddlewareOptions) key(name string) string {
+	if o.Prefix == "" || o.IgnorePath {
+		return name
 	}
+	return o.Prefix + o.Separator + name
+}
+
+func (o FlattenFormatterMiddlewareOptions) flatten(attr slog.Attr, add func(slog.Attr)) {
+	attr.Value = attr.Value.Resolve()
+	if attr.Equal(slog.Attr{}) {
+		return
+	}
+	if attr.Value.Kind() == slog.KindGroup {
+		if attr.Key != "" {
+			o.Prefix = o.key(attr.Key)
+		}
+		for _, child := range attr.Value.Group() {
+			o.flatten(child, add)
+		}
+		return
+	}
+	attr.Key = o.key(attr.Key)
+	add(attr)
 }
 
 // PrefixAttrKeys prefix attribute keys.
