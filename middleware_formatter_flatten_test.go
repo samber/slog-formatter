@@ -1,6 +1,7 @@
 package slogformatter
 
 import (
+	"bytes"
 	"context"
 	"io"
 	"log/slog"
@@ -313,4 +314,51 @@ func TestFlattenFormatterMiddleware_Enabled(t *testing.T) {
 	is.False(handler.Enabled(context.Background(), slog.LevelInfo))
 	is.True(handler.Enabled(context.Background(), slog.LevelWarn))
 	is.True(handler.Enabled(context.Background(), slog.LevelError))
+}
+
+func TestFlattenFormatterMiddleware_RecordAndWith(t *testing.T) {
+	t.Parallel()
+	group := slog.Group("request", slog.String("foo", "bar"), slog.Int("baz", 42))
+	for _, tc := range []struct {
+		name string
+		opts FlattenFormatterMiddlewareOptions
+		want string
+	}{
+		{"custom separator", FlattenFormatterMiddlewareOptions{Separator: "_"}, `{"level":"INFO","msg":"event","request_foo":"bar","request_baz":42}`},
+		{"prefix", FlattenFormatterMiddlewareOptions{Prefix: "attrs"}, `{"level":"INFO","msg":"event","attrs.request.foo":"bar","attrs.request.baz":42}`},
+		{"ignore path", FlattenFormatterMiddlewareOptions{Prefix: "attrs", IgnorePath: true}, `{"level":"INFO","msg":"event","foo":"bar","baz":42}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var buf bytes.Buffer
+			h := tc.opts.NewFlattenFormatterMiddlewareOptions()(slog.NewJSONHandler(&buf, nil))
+			check := func(handler slog.Handler, attrs ...slog.Attr) {
+				buf.Reset()
+				r := slog.NewRecord(time.Time{}, slog.LevelInfo, "event", 0)
+				r.AddAttrs(attrs...)
+				assert.NoError(t, handler.Handle(context.Background(), r))
+				assert.JSONEq(t, tc.want, buf.String())
+			}
+			check(h, group)
+			check(h.WithAttrs([]slog.Attr{group}))
+			check(h.WithGroup("request"), group.Value.Group()...)
+		})
+	}
+}
+
+type flattenTestValue struct{}
+
+func (flattenTestValue) LogValue() slog.Value {
+	return slog.GroupValue(slog.Group("", slog.Int("code", 200)), slog.Attr{})
+}
+
+func TestFlattenFormatterMiddleware_NestedGroups(t *testing.T) {
+	t.Parallel()
+	var buf bytes.Buffer
+	opts := FlattenFormatterMiddlewareOptions{Prefix: "app"}
+	h := opts.NewFlattenFormatterMiddlewareOptions()(slog.NewJSONHandler(&buf, nil))
+	h = h.WithAttrs([]slog.Attr{slog.String("state", "ready")}).WithGroup("request").WithGroup("")
+	r := slog.NewRecord(time.Time{}, slog.LevelWarn, "test", 0)
+	r.AddAttrs(slog.Group("http", slog.Any("response", flattenTestValue{})), slog.String("state", "ok"))
+	assert.NoError(t, h.Handle(context.Background(), r))
+	assert.JSONEq(t, `{"level":"WARN","msg":"test","app.state":"ready","app.request.http.response.code":200,"app.request.state":"ok"}`, buf.String())
 }
