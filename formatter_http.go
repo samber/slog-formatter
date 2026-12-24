@@ -17,9 +17,8 @@ func headerToAttrs(header http.Header) []any {
 
 // HTTPRequestFormatter transforms a *http.Request into a readable object.
 func HTTPRequestFormatter(ignoreHeaders bool) Formatter {
-	headers := slog.String("headers", "[hidden]")
-
 	return FormatByType(func(req *http.Request) slog.Value {
+		headers := slog.String("headers", "[hidden]")
 		if !ignoreHeaders {
 			headers = slog.Group("headers", headerToAttrs(req.Header)...)
 		}
@@ -51,9 +50,8 @@ func HTTPRequestFormatter(ignoreHeaders bool) Formatter {
 
 // HTTPResponseFormatter transforms a *http.Response into a readable object.
 func HTTPResponseFormatter(ignoreHeaders bool) Formatter {
-	headers := slog.String("headers", "[hidden]")
-
 	return FormatByType(func(res *http.Response) slog.Value {
+		headers := slog.String("headers", "[hidden]")
 		if !ignoreHeaders {
 			headers = slog.Group("headers", headerToAttrs(res.Header)...)
 		}
