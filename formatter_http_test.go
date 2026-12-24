@@ -5,6 +5,8 @@ import (
 	"log/slog"
 	"net/http"
 	"net/url"
+	"strconv"
+	"sync"
 	"sync/atomic"
 	"testing"
 
@@ -391,4 +393,52 @@ func TestHTTPResponseFormatter_ZeroStatus(t *testing.T) {
 
 	logger.Info("test", slog.Any("response", resp))
 	is.Equal(int32(1), atomic.LoadInt32(&checked))
+}
+
+func headerAttr(value slog.Value, header string) string {
+	for _, attr := range value.Group() {
+		if attr.Key != "headers" || attr.Value.Kind() != slog.KindGroup {
+			continue
+		}
+		for _, h := range attr.Value.Group() {
+			if h.Key == header {
+				return h.Value.String()
+			}
+		}
+	}
+	return ""
+}
+
+func TestHTTPFormatters_ConcurrentHeaders(t *testing.T) {
+	t.Parallel()
+	is := assert.New(t)
+
+	requestFormatter := HTTPRequestFormatter(false)
+	responseFormatter := HTTPResponseFormatter(false)
+
+	var mixed atomic.Int64
+	var wg sync.WaitGroup
+	for i := range 8 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			id := strconv.Itoa(i)
+			header := http.Header{"X-Request-Id": []string{id}}
+			req := &http.Request{URL: &url.URL{Path: "/"}, Header: header}
+			res := &http.Response{Header: header}
+			for range 2000 {
+				v, _ := requestFormatter(nil, slog.Any("request", req))
+				if headerAttr(v, "X-Request-Id") != id {
+					mixed.Add(1)
+				}
+				v, _ = responseFormatter(nil, slog.Any("response", res))
+				if headerAttr(v, "X-Request-Id") != id {
+					mixed.Add(1)
+				}
+			}
+		}()
+	}
+	wg.Wait()
+
+	is.Zero(mixed.Load(), "headers of another request or response were logged")
 }
